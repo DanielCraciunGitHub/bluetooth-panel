@@ -178,7 +178,7 @@ async def connect_device(req: ConnectRequest):
     if not MAC_RE.fullmatch(address.strip()):
         raise HTTPException(status_code=400, detail="Invalid MAC address format.")
 
-    rc, out = await run_bt("connect", address.strip(), timeout=20.0)
+    rc, out = await run_bt("connect", address.strip(), timeout=100.0)
     if rc != 0 or "Failed" in out or "not available" in out.lower():
         raise HTTPException(status_code=502, detail=f"Connection failed: {out.strip()}")
 
