@@ -92,18 +92,32 @@
         </div>
 
         <div class="field-group">
-          <label for="stream-url">Stream URL</label>
+          <div class="url-label-row">
+            <label for="stream-url">Stream URL</label>
+            <span class="yt-badge" id="yt-badge" hidden>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2C0 8.1 0 12 0 12s0 3.9.5 5.8a3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1C24 15.9 24 12 24 12s0-3.9-.5-5.8zM9.7 15.5V8.5l6.3 3.5-6.3 3.5z"/></svg>
+              YouTube
+            </span>
+          </div>
           <input
             id="stream-url"
             type="url"
-            placeholder="https://stream.example.com/radio.mp3"
+            placeholder="youtube.com/watch?v=…  or  https://stream.example.com/radio.mp3"
+            oninput="handleUrlInput(this.value)"
           />
         </div>
+
+        <div class="now-playing" id="now-playing" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" class="np-icon"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
+          <span id="now-playing-title">—</span>
+        </div>
+
+        <p class="resolve-hint" id="resolve-hint" hidden>Resolving YouTube URL…</p>
 
         <div class="audio-controls">
           <button id="play-btn" class="btn btn-play" onclick="handlePlay()">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-            Play
+            <span id="play-btn-label">Play</span>
           </button>
           <button id="stop-btn" class="btn btn-stop" onclick="handleStop()" disabled>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h12v12H6z"/></svg>

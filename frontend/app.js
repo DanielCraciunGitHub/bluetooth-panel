@@ -5,8 +5,10 @@ const state = {
   connectedName: null,
   scanning: false,
   playing: false,
+  currentTitle: null,   // YouTube video title, or null for radio streams
   devices: {},   // mac → {address, name}
 };
+
 
 /* ── WebSocket ── */
 let ws = null;
@@ -111,6 +113,14 @@ async function fetchDevices() {
   }
 }
 
+/* ── URL input detection ── */
+const YOUTUBE_RE = /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/;
+
+function handleUrlInput(val) {
+  const badge = document.getElementById('yt-badge');
+  badge.hidden = !YOUTUBE_RE.test(val);
+}
+
 /* ── Connect / Disconnect ── */
 async function handleConnect() {
   const input = document.getElementById('device-input').value.trim();
@@ -171,7 +181,20 @@ async function toggleScan() {
 /* ── Audio ── */
 async function handlePlay() {
   const url = document.getElementById('stream-url').value.trim();
-  if (!url) { toast('Enter a stream URL', 'error'); return; }
+  if (!url) { toast('Enter a stream URL or YouTube link', 'error'); return; }
+
+  const isYT = YOUTUBE_RE.test(url);
+  const playBtn  = document.getElementById('play-btn');
+  const playLabel = document.getElementById('play-btn-label');
+  const hint     = document.getElementById('resolve-hint');
+
+  playBtn.disabled = true;
+  if (isYT) {
+    playLabel.textContent = 'Resolving…';
+    hint.hidden = false;
+  } else {
+    playLabel.textContent = 'Starting…';
+  }
 
   try {
     const r = await fetch('/api/audio/play', {
@@ -179,16 +202,24 @@ async function handlePlay() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
     });
+    hint.hidden = true;
     if (!r.ok) {
       const e = await r.json();
       toast(e.detail || 'Playback failed', 'error');
+      playBtn.disabled = false;
+      playLabel.textContent = 'Play';
       return;
     }
+    const data = await r.json();
     state.playing = true;
+    state.currentTitle = data.title || null;
     renderAudio();
-    toast('Streaming started', 'success');
+    toast(data.title ? `▶ ${data.title}` : 'Streaming started', 'success');
   } catch (e) {
+    hint.hidden = true;
     toast('Playback error', 'error');
+    playBtn.disabled = false;
+    playLabel.textContent = 'Play';
   }
 }
 
@@ -196,6 +227,8 @@ async function handleStop() {
   try {
     await fetch('/api/audio/stop', { method: 'POST' });
     state.playing = false;
+    state.currentTitle = null;
+    document.getElementById('resolve-hint').hidden = true;
     renderAudio();
     toast('Playback stopped', 'info');
   } catch (e) {
@@ -252,20 +285,33 @@ function renderScan() {
 }
 
 function renderAudio() {
-  const chip    = document.getElementById('playback-chip');
-  const playBtn = document.getElementById('play-btn');
-  const stopBtn = document.getElementById('stop-btn');
+  const chip     = document.getElementById('playback-chip');
+  const playBtn  = document.getElementById('play-btn');
+  const playLabel = document.getElementById('play-btn-label');
+  const stopBtn  = document.getElementById('stop-btn');
+  const nowPlay  = document.getElementById('now-playing');
+  const npTitle  = document.getElementById('now-playing-title');
 
   if (state.playing) {
     chip.textContent = 'Playing';
     chip.classList.add('playing');
     playBtn.disabled = true;
+    playLabel.textContent = 'Play';
     stopBtn.disabled = false;
+    if (state.currentTitle) {
+      npTitle.textContent = state.currentTitle;
+      nowPlay.hidden = false;
+    } else {
+      nowPlay.hidden = true;
+    }
   } else {
     chip.textContent = 'Idle';
     chip.classList.remove('playing');
     playBtn.disabled = false;
+    playLabel.textContent = 'Play';
     stopBtn.disabled = true;
+    nowPlay.hidden = true;
+    npTitle.textContent = '—';
   }
 }
 
