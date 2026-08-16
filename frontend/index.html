@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Remote Bluetooth A2DP speaker control panel for your homelab" />
+  <title>Bluetooth Control Panel</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="orb orb-1"></div>
+  <div class="orb orb-2"></div>
+  <div class="orb orb-3"></div>
+
+  <div class="layout">
+    <!-- ── Header ── -->
+    <header class="header">
+      <div class="header-brand">
+        <div class="bt-logo" id="bt-logo">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M6.5 7.5L17.5 17.5M17.5 6.5L6.5 16.5M12 2V22M12 2L17.5 7.5M12 22L17.5 16.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Bluetooth Panel</h1>
+          <p class="tagline">Remote A2DP Speaker Control</p>
+        </div>
+      </div>
+      <div class="adapter-badge" id="adapter-badge">
+        <span class="dot" id="adapter-dot"></span>
+        <span id="adapter-text">Connecting…</span>
+      </div>
+    </header>
+
+    <main class="grid">
+
+      <!-- ── Connect Card ── -->
+      <section class="card card-connect" aria-label="Connect Device">
+        <div class="card-head">
+          <h2>Connect Device</h2>
+          <span class="pill">A2DP</span>
+        </div>
+
+        <div class="field-group">
+          <label for="device-input">MAC Address or Device Name</label>
+          <div class="input-row">
+            <input
+              id="device-input"
+              type="text"
+              placeholder="AA:BB:CC:DD:EE:FF  or  MySpeaker"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="connect-btn" class="btn btn-primary" onclick="handleConnect()">
+              <span id="connect-btn-label">Connect</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="connected-device" id="connected-device" hidden>
+          <div class="device-icon">🔊</div>
+          <div class="device-meta">
+            <p class="device-name" id="conn-name">—</p>
+            <p class="device-addr" id="conn-addr">—</p>
+          </div>
+          <span class="status-chip connected">Connected</span>
+        </div>
+      </section>
+
+      <!-- ── Scanner Card ── -->
+      <section class="card card-scanner" aria-label="Device Scanner">
+        <div class="card-head">
+          <h2>Device Scanner</h2>
+          <button id="scan-btn" class="btn btn-scan" onclick="toggleScan()">
+            <span class="scan-ring" id="scan-ring"></span>
+            <span id="scan-label">Scan</span>
+          </button>
+        </div>
+
+        <ul class="device-list" id="device-list" role="listbox" aria-label="Discovered devices">
+          <li class="empty-state" id="empty-hint">Start a scan to discover nearby devices</li>
+        </ul>
+      </section>
+
+      <!-- ── Audio Card ── -->
+      <section class="card card-audio" aria-label="Audio Stream">
+        <div class="card-head">
+          <h2>Audio Stream</h2>
+          <span class="playback-chip" id="playback-chip">Idle</span>
+        </div>
+
+        <div class="field-group">
+          <label for="stream-url">Stream URL</label>
+          <input
+            id="stream-url"
+            type="url"
+            placeholder="https://stream.example.com/radio.mp3"
+          />
+        </div>
+
+        <div class="audio-controls">
+          <button id="play-btn" class="btn btn-play" onclick="handlePlay()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            Play
+          </button>
+          <button id="stop-btn" class="btn btn-stop" onclick="handleStop()" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h12v12H6z"/></svg>
+            Stop
+          </button>
+        </div>
+
+        <div class="volume-row">
+          <svg class="vol-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>
+          </svg>
+          <input
+            id="volume-slider"
+            type="range" min="0" max="100" value="80"
+            oninput="handleVolume(this.value)"
+            aria-label="Volume"
+          />
+          <span id="volume-label">80%</span>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Toast container -->
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
