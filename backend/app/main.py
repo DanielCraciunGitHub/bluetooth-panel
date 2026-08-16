@@ -20,7 +20,9 @@ app.include_router(bt_router, prefix="/api")
 app.include_router(audio_router, prefix="/api/audio")
 
 # ── Static frontend ────────────────────────────────────────────────────────────
-_frontend = os.path.join(os.path.dirname(__file__), "../../frontend")
+# main.py is at /app/app/main.py → dirname x2 = /app → join "frontend" = /app/frontend
+_frontend = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
+
 
 
 @app.get("/", include_in_schema=False)
