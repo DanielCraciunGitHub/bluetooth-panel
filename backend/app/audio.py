@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 from typing import Optional
 
@@ -7,15 +8,19 @@ from pydantic import BaseModel
 
 router = APIRouter()
 
-# ── Bluetooth speaker ──────────────────────────────────────────────────────────
-# The specific Sony SRS speaker we want to use.
-BT_MAC = "B8:D5:0B:90:7F:C2"
+# ── Logging ────────────────────────────────────────────────────────────────────
 
-# PipeWire/PulseAudio represents the MAC using underscores.
-BT_MAC_FRAGMENT = BT_MAC.replace(":", "_")
+logger = logging.getLogger(__name__)
+
+
+# ── Bluetooth speaker ──────────────────────────────────────────────────────────
+
+BT_MAC = "B8:D5:0B:90:7F:C2"
+BT_SINK_FRAGMENT = BT_MAC.replace(":", "_")
 
 
 # ── YouTube URL detection ──────────────────────────────────────────────────────
+
 YOUTUBE_RE = re.compile(
     r"(?:youtube\.com/(?:watch\?.*v=|shorts/|embed/)|youtu\.be/)"
     r"([A-Za-z0-9_-]{11})"
@@ -23,6 +28,7 @@ YOUTUBE_RE = re.compile(
 
 
 # ── Global playback state ──────────────────────────────────────────────────────
+
 _ffmpeg_proc: Optional[asyncio.subprocess.Process] = None
 _current_url: Optional[str] = None
 _current_title: Optional[str] = None
@@ -31,12 +37,8 @@ _current_title: Optional[str] = None
 # ── Bluetooth / PipeWire helpers ───────────────────────────────────────────────
 
 async def _bluetooth_connect() -> tuple[bool, str]:
-    """
-    Explicitly connect to our configured Bluetooth speaker.
+    logger.info("Connecting to Bluetooth speaker %s", BT_MAC)
 
-    Returns:
-        (success, bluetoothctl output)
-    """
     proc = await asyncio.create_subprocess_exec(
         "bluetoothctl",
         "connect",
@@ -46,18 +48,20 @@ async def _bluetooth_connect() -> tuple[bool, str]:
     )
 
     stdout, _ = await proc.communicate()
-    output = stdout.decode(errors="replace")
+    output = stdout.decode(errors="replace").strip()
+
+    logger.info(
+        "bluetoothctl connect exited with code %s",
+        proc.returncode,
+    )
+    logger.info("bluetoothctl output: %s", output)
 
     return proc.returncode == 0, output
 
 
 async def _get_bt_sink() -> Optional[str]:
-    """
-    Return the PipeWire/PulseAudio sink belonging specifically to BT_MAC.
+    logger.debug("Looking for PipeWire/PulseAudio sink for %s", BT_MAC)
 
-    We deliberately do NOT return the first 'bluez' sink because another
-    Bluetooth device may be connected at the same time.
-    """
     proc = await asyncio.create_subprocess_exec(
         "pactl",
         "list",
@@ -69,144 +73,71 @@ async def _get_bt_sink() -> Optional[str]:
 
     stdout, _ = await proc.communicate()
 
-    for line in stdout.decode(errors="replace").splitlines():
+    output = stdout.decode(errors="replace")
+
+    logger.debug("pactl sinks output:\n%s", output)
+
+    for line in output.splitlines():
         parts = line.split("\t")
 
         if len(parts) >= 2:
-            sink_name = parts[1]
+            sink = parts[1]
 
-            if BT_MAC_FRAGMENT in sink_name:
-                return sink_name
+            if BT_SINK_FRAGMENT in sink:
+                logger.info(
+                    "Found Bluetooth sink for %s: %s",
+                    BT_MAC,
+                    sink,
+                )
+                return sink
+
+    logger.warning(
+        "No PipeWire/PulseAudio sink found for Bluetooth speaker %s",
+        BT_MAC,
+    )
 
     return None
 
 
 async def _wait_for_bt_sink(timeout: float = 5.0) -> Optional[str]:
-    """
-    Wait until PipeWire exposes the configured Bluetooth speaker as a sink.
+    logger.info(
+        "Waiting up to %.1fs for Bluetooth sink for %s",
+        timeout,
+        BT_MAC,
+    )
 
-    Bluetooth connection and PipeWire sink creation are asynchronous, so
-    checking only once is unreliable.
-    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
 
+    attempts = 0
+
     while loop.time() < deadline:
+        attempts += 1
+
         sink = await _get_bt_sink()
 
         if sink:
+            logger.info(
+                "Bluetooth sink became available after %d attempts: %s",
+                attempts,
+                sink,
+            )
             return sink
 
         await asyncio.sleep(0.1)
 
-    return None
-
-
-async def _get_bt_card() -> Optional[str]:
-    """
-    Return the PulseAudio/PipeWire card name for our Bluetooth speaker.
-    """
-    proc = await asyncio.create_subprocess_exec(
-        "pactl",
-        "list",
-        "cards",
-        "short",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+    logger.error(
+        "Timed out waiting for Bluetooth sink for %s after %.1fs",
+        BT_MAC,
+        timeout,
     )
-
-    stdout, _ = await proc.communicate()
-
-    for line in stdout.decode(errors="replace").splitlines():
-        parts = line.split("\t")
-
-        if len(parts) >= 2:
-            card_name = parts[1]
-
-            if BT_MAC_FRAGMENT in card_name:
-                return card_name
 
     return None
-
-
-async def _set_a2dp_profile() -> bool:
-    """
-    Try to put the Bluetooth speaker into A2DP sink mode.
-
-    Profile names vary between PipeWire/WirePlumber installations, so we
-    inspect the available profiles and choose the first A2DP sink profile.
-    """
-    card = await _get_bt_card()
-
-    if not card:
-        return False
-
-    proc = await asyncio.create_subprocess_exec(
-        "pactl",
-        "list",
-        "cards",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-
-    stdout, _ = await proc.communicate()
-    text = stdout.decode(errors="replace")
-
-    # Find the section belonging to our card.
-    marker = f"Name: {card}"
-
-    if marker not in text:
-        return False
-
-    section = text[text.find(marker):]
-
-    # Stop at the next card if there is one.
-    next_card = section.find("\nCard #", 1)
-    if next_card != -1:
-        section = section[:next_card]
-
-    # Extract available profile names.
-    profiles = []
-
-    for line in section.splitlines():
-        stripped = line.strip()
-
-        if stripped.startswith("a2dp-sink"):
-            profile_name = stripped.split(":")[0].strip()
-            profiles.append(profile_name)
-
-    if not profiles:
-        # Some installations use names such as:
-        # a2dp-sink-sbc
-        # a2dp-sink-aac
-        # etc.
-        for line in section.splitlines():
-            stripped = line.strip()
-
-            if stripped.startswith("a2dp"):
-                profile_name = stripped.split(":")[0].strip()
-
-                if profile_name not in profiles:
-                    profiles.append(profile_name)
-
-    if not profiles:
-        return False
-
-    profile = profiles[0]
-
-    rc, _ = await _pactl(
-        "set-card-profile",
-        card,
-        profile,
-    )
-
-    return rc == 0
 
 
 async def _pactl(*args) -> tuple[int, str]:
-    """
-    Run pactl and return (return_code, output).
-    """
+    logger.debug("Running pactl command: pactl %s", " ".join(args))
+
     proc = await asyncio.create_subprocess_exec(
         "pactl",
         *args,
@@ -215,19 +146,22 @@ async def _pactl(*args) -> tuple[int, str]:
     )
 
     stdout, _ = await proc.communicate()
+    output = stdout.decode(errors="replace")
 
-    return proc.returncode, stdout.decode(errors="replace")
+    logger.debug(
+        "pactl exited with code %s: %s",
+        proc.returncode,
+        output.strip(),
+    )
+
+    return proc.returncode, output
 
 
 # ── YouTube helpers ────────────────────────────────────────────────────────────
 
 def _yt_extract_sync(url: str) -> tuple[str, str]:
-    """
-    Synchronous yt-dlp extraction.
+    logger.info("Resolving YouTube URL with yt-dlp: %s", url)
 
-    Returns:
-        (direct_stream_url, video_title)
-    """
     import yt_dlp
 
     ydl_opts = {
@@ -240,8 +174,9 @@ def _yt_extract_sync(url: str) -> tuple[str, str]:
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
 
-    # yt-dlp may return a playlist.
     if "entries" in info:
+        logger.info("yt-dlp returned a playlist; using first entry")
+
         entries = info["entries"]
 
         if not entries:
@@ -255,21 +190,24 @@ def _yt_extract_sync(url: str) -> tuple[str, str]:
     if not stream_url:
         raise RuntimeError("yt-dlp returned no stream URL")
 
+    logger.info("yt-dlp resolved title: %s", title)
+    logger.debug(
+        "yt-dlp returned stream URL: %s",
+        stream_url,
+    )
+
     return stream_url, title
 
 
 async def _resolve_url(url: str) -> tuple[str, Optional[str]]:
-    """
-    Resolve playback URL and title.
-
-    YouTube:
-        YouTube URL → yt-dlp → direct audio stream URL
-
-    Other URLs:
-        Passed through unchanged.
-    """
     if not YOUTUBE_RE.search(url):
+        logger.info(
+            "URL is not recognised as YouTube; passing through unchanged: %s",
+            url,
+        )
         return url, None
+
+    logger.info("Detected YouTube URL: %s", url)
 
     loop = asyncio.get_running_loop()
 
@@ -283,42 +221,75 @@ async def _resolve_url(url: str) -> tuple[str, Optional[str]]:
             timeout=30.0,
         )
 
+        logger.info(
+            "YouTube resolution successful: title=%r",
+            title,
+        )
+
+        return stream_url, title
+
     except asyncio.TimeoutError:
+        logger.error(
+            "Timed out resolving YouTube URL after 30 seconds: %s",
+            url,
+        )
+
         raise HTTPException(
             status_code=504,
             detail="Timed out resolving YouTube URL. Try again.",
         )
 
     except Exception as exc:
+        logger.exception(
+            "Failed to resolve YouTube URL: %s",
+            url,
+        )
+
         raise HTTPException(
             status_code=422,
             detail=f"Could not resolve YouTube URL: {exc}",
         )
 
-    return stream_url, title
-
 
 # ── Playback helpers ──────────────────────────────────────────────────────────
 
 async def _stop_ffmpeg() -> None:
-    """
-    Stop the current FFmpeg process.
-    """
     global _ffmpeg_proc
 
-    if _ffmpeg_proc and _ffmpeg_proc.returncode is None:
-        _ffmpeg_proc.kill()
+    if not _ffmpeg_proc:
+        logger.debug("No FFmpeg process currently running")
+        return
 
-        try:
-            await asyncio.wait_for(
-                _ffmpeg_proc.wait(),
-                timeout=2.0,
-            )
-        except asyncio.TimeoutError:
-            try:
-                _ffmpeg_proc.terminate()
-            except ProcessLookupError:
-                pass
+    if _ffmpeg_proc.returncode is not None:
+        logger.debug(
+            "FFmpeg process already exited with code %s",
+            _ffmpeg_proc.returncode,
+        )
+        _ffmpeg_proc = None
+        return
+
+    logger.info(
+        "Stopping FFmpeg process PID=%s",
+        _ffmpeg_proc.pid,
+    )
+
+    _ffmpeg_proc.kill()
+
+    try:
+        await asyncio.wait_for(
+            _ffmpeg_proc.wait(),
+            timeout=2.0,
+        )
+
+        logger.info(
+            "FFmpeg process stopped with exit code %s",
+            _ffmpeg_proc.returncode,
+        )
+
+    except asyncio.TimeoutError:
+        logger.warning(
+            "FFmpeg did not exit within 2 seconds"
+        )
 
     _ffmpeg_proc = None
 
@@ -330,7 +301,7 @@ class PlayRequest(BaseModel):
 
 
 class VolumeRequest(BaseModel):
-    level: int  # 0–100
+    level: int
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
@@ -342,6 +313,14 @@ async def audio_status():
     playing = (
         _ffmpeg_proc is not None
         and _ffmpeg_proc.returncode is None
+    )
+
+    logger.debug(
+        "Audio status: playing=%s url=%r title=%r sink=%r",
+        playing,
+        _current_url,
+        _current_title,
+        sink,
     )
 
     return {
@@ -359,35 +338,49 @@ async def play_stream(req: PlayRequest):
     global _current_url
     global _current_title
 
+    logger.info("=" * 70)
+    logger.info("PLAY REQUEST")
+    logger.info("URL: %s", req.url)
+    logger.info("Target Bluetooth speaker: %s", BT_MAC)
+
     # ── Stop existing playback ────────────────────────────────────────────────
+
+    logger.info("Stopping any existing playback")
 
     await _stop_ffmpeg()
 
-    # ── Connect specifically to our Bluetooth speaker ─────────────────────────
+    # ── Connect to Bluetooth speaker ──────────────────────────────────────────
 
     connected, bluetooth_output = await _bluetooth_connect()
 
     if not connected:
+        logger.error(
+            "Failed to connect to Bluetooth speaker %s",
+            BT_MAC,
+        )
+
         raise HTTPException(
             status_code=503,
             detail=(
                 f"Could not connect to Bluetooth speaker {BT_MAC}. "
-                f"bluetoothctl output: {bluetooth_output.strip()}"
+                f"bluetoothctl output: {bluetooth_output}"
             ),
         )
 
-    # ── Put speaker into A2DP mode ────────────────────────────────────────────
-    #
-    # This is best-effort because profile naming differs between PipeWire
-    # installations.
+    logger.info(
+        "Bluetooth connection command succeeded for %s",
+        BT_MAC,
+    )
 
-    await _set_a2dp_profile()
-
-    # ── Wait for PipeWire to expose THIS speaker ──────────────────────────────
+    # ── Wait for PipeWire sink ────────────────────────────────────────────────
 
     sink = await _wait_for_bt_sink(timeout=5.0)
 
     if not sink:
+        logger.error(
+            "Bluetooth speaker connected but PipeWire sink did not appear"
+        )
+
         raise HTTPException(
             status_code=503,
             detail=(
@@ -396,58 +389,77 @@ async def play_stream(req: PlayRequest):
             ),
         )
 
-    # ── Resolve YouTube ──────────────────────────────────────────────────────
+    logger.info(
+        "Using Bluetooth audio sink: %s",
+        sink,
+    )
+
+    # ── Resolve URL ──────────────────────────────────────────────────────────
+
+    logger.info("Resolving playback URL")
 
     stream_url, title = await _resolve_url(req.url)
 
+    logger.info(
+        "Playback resolved: title=%r sink=%s",
+        title,
+        sink,
+    )
+
     # ── Start FFmpeg ─────────────────────────────────────────────────────────
-    #
-    # Audio only:
-    #
-    # YouTube
-    #    ↓
-    # yt-dlp direct stream
-    #    ↓
-    # FFmpeg
-    #    ↓ PCM
-    # PipeWire/PulseAudio
-    #    ↓
-    # Bluetooth A2DP
-    #    ↓
-    # Sony SRS
 
-    _ffmpeg_proc = await asyncio.create_subprocess_exec(
+    ffmpeg_command = [
         "ffmpeg",
-
         "-hide_banner",
         "-loglevel", "warning",
 
-        # Network reconnection.
         "-reconnect", "1",
         "-reconnect_streamed", "1",
         "-reconnect_delay_max", "5",
 
-        # Input.
         "-i", stream_url,
 
-        # Audio only.
         "-vn",
 
-        # PCM sent to PulseAudio/PipeWire.
         "-acodec", "pcm_s16le",
         "-ar", "44100",
         "-ac", "2",
 
-        # Output directly to our specific Bluetooth sink.
         "-f", "pulse",
         sink,
+    ]
 
+    logger.info(
+        "Starting FFmpeg → PipeWire sink %s",
+        sink,
+    )
+
+    logger.debug(
+        "FFmpeg command: %s",
+        " ".join(ffmpeg_command),
+    )
+
+    _ffmpeg_proc = await asyncio.create_subprocess_exec(
+        *ffmpeg_command,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
 
+    logger.info(
+        "FFmpeg started successfully: PID=%s",
+        _ffmpeg_proc.pid,
+    )
+
     _current_url = req.url
     _current_title = title
+
+    logger.info(
+        "Playback started: title=%r sink=%s",
+        title,
+        sink,
+    )
+
+    logger.info("=" * 70)
 
     return {
         "status": "playing",
@@ -463,10 +475,14 @@ async def stop_stream():
     global _current_url
     global _current_title
 
+    logger.info("STOP REQUEST")
+
     await _stop_ffmpeg()
 
     _current_url = None
     _current_title = None
+
+    logger.info("Playback stopped")
 
     return {
         "status": "stopped",
@@ -477,11 +493,20 @@ async def stop_stream():
 async def set_volume(req: VolumeRequest):
     level = max(0, min(100, req.level))
 
-    # IMPORTANT:
-    # Select our specific Bluetooth speaker rather than @DEFAULT_SINK@.
+    logger.info(
+        "VOLUME REQUEST: requested=%s clamped=%s",
+        req.level,
+        level,
+    )
+
     sink = await _get_bt_sink()
 
     if not sink:
+        logger.error(
+            "Cannot set volume: Bluetooth speaker %s is not available",
+            BT_MAC,
+        )
+
         raise HTTPException(
             status_code=503,
             detail=(
@@ -490,17 +515,35 @@ async def set_volume(req: VolumeRequest):
             ),
         )
 
-    rc, out = await _pactl(
+    logger.info(
+        "Setting volume of sink %s to %s%%",
+        sink,
+        level,
+    )
+
+    rc, output = await _pactl(
         "set-sink-volume",
         sink,
         f"{level}%",
     )
 
     if rc != 0:
+        logger.error(
+            "Failed to set volume: rc=%s output=%s",
+            rc,
+            output,
+        )
+
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to set volume: {out}",
+            detail=f"Failed to set volume: {output}",
         )
+
+    logger.info(
+        "Volume successfully set to %s%% on %s",
+        level,
+        sink,
+    )
 
     return {
         "status": "ok",
